@@ -1,0 +1,34 @@
+# Maintainer: Nate Terrence <nate@nateterrence.net>
+#
+# Optional AUR packaging for tlauncher-omarchy.
+#
+# This package only installs the scripts and the aarch64 helper. The actual
+# TLauncher download (launcher jar, JavaFX runtime, Minecraft runtime) stays in
+# the user's home directory and happens on first run of
+# omarchy-install-gaming-tlauncher, because upstream grants no redistribution
+# rights for its binaries.
+
+pkgname=tlauncher-omarchy
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="TLauncher (Minecraft) for aarch64 Linux, tuned for Omarchy"
+arch=('aarch64')
+url="https://github.com/Natetgmaxwell/tlauncher-omarchy"
+license=('MIT')
+depends=('bash' 'curl' 'python' 'gtk3' 'hicolor-icon-theme')
+optdepends=('flite: narrator voice in Minecraft (no aarch64 build, optional)')
+options=('!strip')
+
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  local src="$srcdir/$pkgname-$pkgver"
+
+  install -Dm755 "$src/bin/omarchy-launch-tlauncher" "$pkgdir/usr/bin/omarchy-launch-tlauncher"
+  install -Dm755 "$src/bin/omarchy-install-gaming-tlauncher" "$pkgdir/usr/bin/omarchy-install-gaming-tlauncher"
+  install -Dm755 "$src/bin/omarchy-remove-gaming-tlauncher" "$pkgdir/usr/bin/omarchy-remove-gaming-tlauncher"
+  install -Dm755 "$src/share/tlauncher-arm64.py" "$pkgdir/usr/share/tlauncher-omarchy/tlauncher-arm64.py"
+  install -Dm644 "$src/share/tlauncher.desktop" "$pkgdir/usr/share/applications/tlauncher.desktop"
+  install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,138 @@
+#!/bin/bash
+
+# omarchy:summary=Install TLauncher (Minecraft) for aarch64 with an aarch64 JavaFX runtime.
+
+set -euo pipefail
+
+REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+
+TL_HOME="$HOME/.local/share/tlauncher"
+BIN_DIR="$HOME/.local/bin"
+APPS_DIR="$HOME/.local/share/applications"
+ICON_DIR="$HOME/.local/share/icons/hicolor/512x512/apps"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/tlauncher-omarchy"
+
+# The upstream installer is a .deb whose only real payload is a launcher jar and
+# an x86-64 JRE. We take the jar and the icon and drop the JRE, because we supply
+# a JavaFX-enabled aarch64 runtime instead.
+DEB_URL="https://dl1.tlauncher.org/f.php?f=files%2Ftlauncher-linux-installer.deb"
+DEB_SHA256="418871838de35f024a285a7cebff5eb31b24cc3b3ddb086946a7027855cbff1a"
+
+# Zulu FX 21 is the only aarch64 Linux runtime that ships the JavaFX modules
+# (base, graphics, controls, media, web, swing) TLauncher's UI needs. Arch has no
+# java-openjfx package, so this has to be bundled.
+ZULU_URL="https://cdn.azul.com/zulu/bin/zulu21.54.201-ca-fx-jdk21.0.13.1-linux_aarch64.tar.gz"
+ZULU_SHA256="818b76430c376983a12892974aeb7ed8143d3eee9c70d5589dcab04088864202"
+
+# Minecraft itself runs on a plain aarch64 Java 25 (Temurin). TLauncher would
+# otherwise download Mojang's x86-64 runtime for every version it installs; this
+# one is registered as the launcher's "user java" instead.
+TEMURIN_URL="https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jre_aarch64_linux_hotspot_25.0.5.1_2.tar.gz"
+TEMURIN_SHA256="c6161dcfb365024fbfbcda265343d562d6f821c78dd8e7aeaeaf294893f6ff8b"
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+fetch() {
+  local url=$1 sha=$2 dest=$3
+
+  if [[ -f $dest ]] && echo "$sha  $dest" | sha256sum --check --status -; then
+    echo "  using cached $(basename "$dest")"
+    return 0
+  fi
+
+  echo "  downloading $(basename "$dest")"
+  curl --fail --location --retry 3 --progress-bar "$url" --output "$dest.part"
+  if ! echo "$sha  $dest.part" | sha256sum --check --status -; then
+    rm -f "$dest.part"
+    die "checksum mismatch for $(basename "$dest")"
+  fi
+  mv "$dest.part" "$dest"
+}
+
+[[ $(uname -m) == aarch64 ]] ||
+  die "this package is for aarch64 only (detected $(uname -m)); x86_64 Arch users should use the AUR package tlauncher-installer"
+
+for tool in ar tar xz curl sha256sum python3; do
+  command -v "$tool" >/dev/null || die "missing dependency: $tool"
+done
+
+mkdir -p "$TL_HOME" "$BIN_DIR" "$APPS_DIR" "$ICON_DIR" "$CACHE_DIR"
+
+echo "Downloading TLauncher..."
+fetch "$DEB_URL" "$DEB_SHA256" "$CACHE_DIR/tlauncher-linux-installer.deb"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+(
+  cd "$work"
+  ar x "$CACHE_DIR/tlauncher-linux-installer.deb"
+  tar -xJf data.tar.xz
+)
+
+jar="$(find "$work" -name 'starter-core.jar' -type f | head -1)"
+icon="$(find "$work" -name 'tlauncher.png' -type f | head -1)"
+[[ -n $jar ]] || die "starter-core.jar not found in the upstream .deb"
+install -m 644 "$jar" "$TL_HOME/starter-core.jar"
+[[ -n $icon ]] && install -m 644 "$icon" "$ICON_DIR/tlauncher.png"
+
+echo "Downloading JavaFX runtime (aarch64, ~320 MB)..."
+fetch "$ZULU_URL" "$ZULU_SHA256" "$CACHE_DIR/zulu-fx-aarch64.tar.gz"
+rm -rf "$TL_HOME/jre"
+mkdir -p "$TL_HOME/jre"
+tar -xzf "$CACHE_DIR/zulu-fx-aarch64.tar.gz" -C "$TL_HOME/jre" --strip-components=1
+[[ -x $TL_HOME/jre/bin/java ]] || die "JavaFX runtime did not unpack correctly"
+
+echo "Downloading Minecraft runtime (aarch64 Java 25)..."
+fetch "$TEMURIN_URL" "$TEMURIN_SHA256" "$CACHE_DIR/temurin-25-aarch64.tar.gz"
+rm -rf "$TL_HOME/java-25"
+mkdir -p "$TL_HOME/java-25"
+tar -xzf "$CACHE_DIR/temurin-25-aarch64.tar.gz" -C "$TL_HOME/java-25" --strip-components=1
+[[ -x $TL_HOME/java-25/bin/java ]] || die "Minecraft runtime did not unpack correctly"
+
+echo "Installing scripts..."
+install -m 755 "$REPO_DIR/bin/omarchy-launch-tlauncher" "$BIN_DIR/"
+install -m 755 "$REPO_DIR/bin/omarchy-install-gaming-tlauncher" "$BIN_DIR/"
+install -m 755 "$REPO_DIR/bin/omarchy-remove-gaming-tlauncher" "$BIN_DIR/"
+helper="$REPO_DIR/share/tlauncher-arm64.py"
+[[ -f $helper ]] || helper="/usr/share/tlauncher-omarchy/tlauncher-arm64.py"
+[[ -f $helper ]] || die "tlauncher-arm64.py not found"
+install -m 755 "$helper" "$TL_HOME/tlauncher-arm64.py"
+install -m 644 "$REPO_DIR/share/tlauncher.desktop" "$APPS_DIR/tlauncher.desktop"
+
+# Remove the scripts from earlier hand-rolled installs of this project.
+for legacy in tlauncher tlauncher-update; do
+  if [[ -f $BIN_DIR/$legacy ]] && grep -q 'TLauncher for aarch64 Linux' "$BIN_DIR/$legacy" 2>/dev/null; then
+    rm -f "$BIN_DIR/$legacy"
+  fi
+done
+
+gtk-update-icon-cache --force --ignore-theme-index "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+update-desktop-database "$APPS_DIR" 2>/dev/null || true
+
+echo "Downloading TLauncher's app files..."
+"$BIN_DIR/omarchy-launch-tlauncher" --update || die "bootstrapping TLauncher failed"
+
+python3 "$TL_HOME/tlauncher-arm64.py" register-java || die "could not register the aarch64 Minecraft runtime"
+
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *) echo
+     echo "note: $BIN_DIR is not on your PATH — add it to run these commands by name." ;;
+esac
+
+cat <<EOF
+
+TLauncher is installed. Find it in your app launcher, or run:
+
+  omarchy-launch-tlauncher
+
+Launcher files: $TL_HOME
+Minecraft data: $HOME/.tlauncher
+
+Minecraft versions are fixed for aarch64 automatically at startup. If a version
+you just installed crashes on the first Play, restart TLauncher (or run
+omarchy-launch-tlauncher --fix-minecraft) to apply its aarch64 natives.
+EOF

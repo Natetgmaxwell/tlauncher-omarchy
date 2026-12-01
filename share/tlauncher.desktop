@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=TLauncher
+GenericName=Minecraft Launcher
+Comment=Minecraft launcher (TLauncher.org), aarch64 build
+Exec=omarchy-launch-tlauncher
+Icon=tlauncher
+Terminal=false
+Categories=Game;
+StartupNotify=true
+StartupWMClass=org-tlauncher-tlauncher-rmo-TLauncher

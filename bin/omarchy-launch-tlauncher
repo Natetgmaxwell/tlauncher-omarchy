@@ -1,0 +1,204 @@
+#!/bin/bash
+
+# omarchy:summary=Launch TLauncher (Minecraft) on aarch64 using an aarch64 JavaFX runtime.
+# omarchy:args=[--update] [--fix-minecraft] [--server HOST]
+# omarchy:examples=omarchy launch tlauncher | omarchy-launch-tlauncher --server mc.example.net
+
+set -euo pipefail
+
+TL_HOME="${TL_HOME:-$HOME/.local/share/tlauncher}"
+TL_DATA="${TL_DATA:-$HOME/.tlauncher/starter}"
+JAVA="$TL_HOME/jre/bin/java"
+STARTER_JAR="$TL_HOME/starter-core.jar"
+STARTER_LOG="$HOME/.tlauncher/logs/starter-update.log"
+ARM64_HELPER="$TL_HOME/tlauncher-arm64.py"
+for candidate in "$ARM64_HELPER" /usr/share/tlauncher-omarchy/tlauncher-arm64.py; do
+  if [[ -f $candidate ]]; then
+    ARM64_HELPER="$candidate"
+    break
+  fi
+done
+APP_CLASS="org.tlauncher.tlauncher.rmo.TLauncher"
+PROPS="$HOME/.tlauncher/tlauncher-2.0.properties"
+
+die() {
+  echo "$*" >&2
+  exit 1
+}
+
+not_installed() {
+  die "TLauncher is not installed. Run omarchy-install-gaming-tlauncher first."
+}
+
+app_running() {
+  # The bracket keeps pgrep from matching the shell that runs this check.
+  pgrep -f -- 'rmo[.]TLauncher' >/dev/null 2>&1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: omarchy-launch-tlauncher [options]
+
+Options:
+  --server HOST      Start Minecraft and join HOST (name:port) straight away,
+                     using the version selected in the launcher.
+  --fix-minecraft    Re-apply the aarch64 Minecraft fixes (game Java + LWJGL
+                     natives). Run this after installing a new version if it
+                     crashes on the first Play.
+  --update           Update TLauncher (launcher jar, dependencies, language
+                     packs) without starting it. Close TLauncher first.
+EOF
+}
+
+# TLauncher's own starter downloads/updates the app jar, its dependencies and
+# the language packs into ~/.tlauncher/starter. It then tries to start the app
+# with the x86-64 JRE it insists on shipping, which cannot run on aarch64, so we
+# stop it as soon as the download phase is done and launch the app ourselves.
+run_starter() {
+  mkdir -p "$(dirname "$STARTER_LOG")"
+  : >"$STARTER_LOG"
+
+  (cd "$TL_HOME" && exec "$JAVA" -Dfile.encoding=UTF8 -jar "$STARTER_JAR") \
+    >>"$STARTER_LOG" 2>&1 &
+  local pid=$! i
+  for ((i = 0; i < 900; i++)); do
+    if grep -q 'Start application' "$STARTER_LOG"; then
+      sleep 2
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 0
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  return 1
+}
+
+# Point TLauncher's Minecraft launcher at an aarch64 Java. Without this it
+# downloads Mojang's x86-64 runtime for every version and the game cannot start.
+register_game_java() {
+  [[ -f $ARM64_HELPER ]] || return 0
+  python3 "$ARM64_HELPER" register-java >/dev/null 2>&1 || true
+}
+
+# Rebuild versions/<version>/natives with aarch64 LWJGL builds. Mojang only
+# ships x86-64 natives for Linux.
+fix_minecraft_natives() {
+  [[ -f $ARM64_HELPER ]] || die "missing $ARM64_HELPER — reinstall with omarchy-install-gaming-tlauncher"
+  python3 "$ARM64_HELPER" fix-natives
+}
+
+# Version currently selected in the launcher UI, e.g. "26.3".
+selected_version() {
+  [[ -f $PROPS ]] || return 1
+  sed -n 's/^login\.version\.game=//p' "$PROPS" | tail -1
+}
+
+server=""
+action="launch"
+
+while (($#)); do
+  case $1 in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --update)
+      action="update"
+      ;;
+    --fix-minecraft)
+      action="fix"
+      ;;
+    --server)
+      [[ ${2:-} ]] || die "--server needs an address, e.g. --server mc.example.net"
+      server="$2"
+      shift
+      ;;
+    --server=*)
+      server="${1#--server=}"
+      ;;
+    *)
+      usage >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
+
+case $action in
+  update)
+    [[ -x $JAVA && -f $STARTER_JAR ]] || not_installed
+    if app_running; then
+      die "TLauncher is running — close it before updating."
+    fi
+    echo "Updating TLauncher..."
+    run_starter || die "Update failed. See $STARTER_LOG"
+    register_game_java
+    echo "TLauncher updated."
+    exit 0
+    ;;
+  fix)
+    [[ -x $JAVA ]] || not_installed
+    [[ -f $ARM64_HELPER ]] || die "missing $ARM64_HELPER — reinstall with omarchy-install-gaming-tlauncher"
+    python3 "$ARM64_HELPER" register-java
+    fix_minecraft_natives
+    exit $?
+    ;;
+esac
+
+[[ -x $JAVA ]] || not_installed
+
+app_jar="$(ls -1t "$TL_DATA"/original-TLauncher-*.jar 2>/dev/null | head -1 || true)"
+[[ -n $app_jar ]] || not_installed
+app_version="$(basename "$app_jar" .jar | sed 's/^original-TLauncher-//')"
+
+if app_running; then
+  echo "TLauncher is already running."
+  exit 0
+fi
+
+register_game_java
+
+join_args=()
+if [[ -n $server ]]; then
+  version="$(selected_version || true)"
+  if [[ -z $version ]]; then
+    die "no version selected yet — start TLauncher once and pick a version, then retry --server"
+  fi
+  join_args=(-runVersionWithServer="$version;$server")
+fi
+
+cd "$TL_DATA"
+exec "$JAVA" \
+  -Dsun.java2d.uiScale.enabled=false \
+  -Xmx1536m \
+  -Dfile.encoding=UTF8 \
+  -Djava.net.preferIPv4Stack=true \
+  --add-opens=java.base/java.lang=ALL-UNNAMED \
+  --add-opens=java.base/java.time=ALL-UNNAMED \
+  --add-opens=java.desktop/java.awt=ALL-UNNAMED \
+  --add-opens=java.desktop/sun.awt.image=ALL-UNNAMED \
+  --add-opens=java.desktop/sun.java2d=ALL-UNNAMED \
+  --add-opens=java.desktop/java.awt.color=ALL-UNNAMED \
+  --add-opens=java.desktop/java.awt.image=ALL-UNNAMED \
+  --add-opens=java.base/java.util.regex=ALL-UNNAMED \
+  --add-opens=java.desktop/javax.swing=ALL-UNNAMED \
+  --add-opens=java.desktop/java.beans=ALL-UNNAMED \
+  --add-opens=javafx.web/com.sun.webkit.network=ALL-UNNAMED \
+  --add-opens=javafx.web/javafx.scene.web=ALL-UNNAMED \
+  --add-opens=javafx.web/com.sun.webkit=ALL-UNNAMED \
+  --add-opens=javafx.web/com.sun.webkit.event=ALL-UNNAMED \
+  -cp "$TL_DATA/dependencies/*:$app_jar" \
+  "$APP_CLASS" \
+  -starterConfig="$TL_DATA/starter.json" \
+  -requireUpdate=false \
+  -currentAppVersion="$app_version" \
+  -starterDomainAvailabilityV1="$TL_DATA/domainAvailability.json" \
+  -starterJVM="$JAVA" \
+  -starterWorkingDirectory="$TL_HOME" \
+  -starterJarFile="$STARTER_JAR" \
+  -starterFileEncoding=UTF-8 \
+  "${join_args[@]}"

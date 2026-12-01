@@ -1,0 +1,77 @@
+#!/bin/bash
+
+# omarchy:summary=Remove TLauncher, its runtime, and its desktop entry.
+# omarchy:args=[--purge]
+# omarchy:examples=omarchy-remove-gaming-tlauncher | omarchy-remove-gaming-tlauncher --purge
+
+set -euo pipefail
+
+TL_HOME="$HOME/.local/share/tlauncher"
+TL_DATA="$HOME/.tlauncher"
+BIN_DIR="$HOME/.local/bin"
+APPS_DIR="$HOME/.local/share/applications"
+ICON_DIR="$HOME/.local/share/icons/hicolor/512x512/apps"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/tlauncher-omarchy"
+
+purge=0
+for arg in "$@"; do
+  case "$arg" in
+    --purge) purge=1 ;;
+    -h | --help)
+      cat <<'EOF'
+Usage: omarchy-remove-gaming-tlauncher [--purge]
+
+Options:
+  --purge   Also delete ~/.tlauncher (downloaded Minecraft versions, modpacks,
+            worlds and accounts). Without it your game data is kept.
+EOF
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
+
+pkill -f 'org.tlauncher.tlauncher.rmo.TLauncher' 2>/dev/null || true
+sleep 1
+
+# Forget the aarch64 Java we registered, so TLauncher never points at a path
+# that no longer exists.
+if [[ -f $TL_DATA/minecraft_tlauncher_java_config.json ]]; then
+  python3 - "$TL_DATA" "$TL_HOME" <<'PY' 2>/dev/null || true
+import json, pathlib, sys
+data, tl_home = pathlib.Path(sys.argv[1]), sys.argv[2]
+cfg = data / "minecraft_tlauncher_java_config.json"
+jvm = json.loads(cfg.read_text()).get("jvm", {})
+kept = {k: v for k, v in jvm.items() if not str(v.get("path", "")).startswith(tl_home)}
+cfg.write_text(json.dumps({"jvm": kept}, indent=2) + "\n")
+props = data / "tlauncher-2.0.properties"
+if props.is_file():
+    lines = [l for l in props.read_text().splitlines()
+             if not l.startswith(("minecraft.java.selected=", "minecraft.javadir="))]
+    props.write_text("\n".join(lines) + "\n")
+PY
+fi
+
+rm -rf "$TL_HOME" "$CACHE_DIR"
+rm -f "$APPS_DIR/tlauncher.desktop" "$ICON_DIR/tlauncher.png"
+rm -f "$BIN_DIR/omarchy-launch-tlauncher" \
+      "$BIN_DIR/omarchy-install-gaming-tlauncher" \
+      "$BIN_DIR/omarchy-remove-gaming-tlauncher" \
+      "$BIN_DIR/tlauncher" \
+      "$BIN_DIR/tlauncher-update"
+
+gtk-update-icon-cache --force --ignore-theme-index "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+update-desktop-database "$APPS_DIR" 2>/dev/null || true
+
+echo
+echo "TLauncher and its runtime have been removed."
+
+if ((purge)); then
+  rm -rf "$TL_DATA"
+  echo "Game data at $TL_DATA has been deleted."
+elif [[ -d $TL_DATA ]]; then
+  echo "Game data at $TL_DATA was kept (use --purge to delete it too)."
+fi
