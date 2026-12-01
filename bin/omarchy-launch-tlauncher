@@ -162,6 +162,16 @@ fi
 
 register_game_java
 
+# Versions installed while TLauncher was open still have x86-64 natives; repair
+# them now (no-op when every version is already done).
+if [[ -f $ARM64_HELPER ]]; then
+  if ! out="$(python3 "$ARM64_HELPER" fix-natives 2>&1)"; then
+    echo "warning: could not prepare aarch64 Minecraft natives:" >&2
+    echo "$out" >&2
+    echo "warning: run omarchy-launch-tlauncher --fix-minecraft if a version fails to start" >&2
+  fi
+fi
+
 join_args=()
 if [[ -n $server ]]; then
   version="$(selected_version || true)"
